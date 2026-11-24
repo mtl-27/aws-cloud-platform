@@ -1,3 +1,4 @@
+
 name: Deploy FastAPI to ECS
 
 on:
@@ -11,61 +12,65 @@ permissions:
   id-token: write
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # Build job: checkout code, authenticate via OIDC, build Docker image,
-  # tag with commit SHA, and push to Amazon ECR.
-  # ---------------------------------------------------------------------------
   build:
     name: Build and push Docker image
     runs-on: ubuntu-latest
+
     outputs:
       image-uri: ${{ steps.push-image.outputs.image-uri }}
+
     steps:
-      # -------------------------------------------------------------------
-      # Step 1: Check out the repository source code.
-      # -------------------------------------------------------------------
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # -------------------------------------------------------------------
-      # Step 2: Configure AWS credentials using OIDC (no long-term keys).
-      # Uses repository variables AWS_ROLE_ARN and AWS_REGION.
-      # -------------------------------------------------------------------
+      # Temporary diagnostic: print only the OIDC subject and audience.
+      - name: Debug GitHub OIDC claims
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TOKEN=$(curl -fsS \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
+            | jq -r '.value')
+
+          OIDC_TOKEN="$TOKEN" python - <<'PY'
+          import os
+          import json
+          import base64
+
+          payload = os.environ["OIDC_TOKEN"].split(".")[1]
+          payload += "=" * (-len(payload) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+
+          print("OIDC sub:", claims.get("sub"))
+          print("OIDC aud:", claims.get("aud"))
+          PY
+
+          unset TOKEN
+
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      # -------------------------------------------------------------------
-      # Step 3: Get the AWS account ID dynamically (do not hardcode).
-      # Required to construct the ECR repository URI.
-      # -------------------------------------------------------------------
       - name: Get AWS account ID
         id: account
         run: |
           echo "account_id=$(aws sts get-caller-identity --query Account --output text)" >> $GITHUB_OUTPUT
 
-      # -------------------------------------------------------------------
-      # Step 4: Authenticate Docker to Amazon ECR.
-      # -------------------------------------------------------------------
       - name: Login to Amazon ECR
         run: |
           aws ecr get-login-password --region ${{ vars.AWS_REGION }} | \
             docker login --username AWS --password-stdin \
             "${{ steps.account.outputs.account_id }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com"
 
-      # -------------------------------------------------------------------
-      # Step 5: Build the Docker image from the repository root.
-      # -------------------------------------------------------------------
       - name: Build Docker image
         id: build-image
         run: |
           docker build -t ${{ vars.ECR_REPOSITORY }}:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }} .
 
-      # -------------------------------------------------------------------
-      # Step 6: Tag and push the image to Amazon ECR using the commit SHA.
-      # -------------------------------------------------------------------
       - name: Push image to ECR
         id: push-image
         run: |
@@ -74,33 +79,21 @@ jobs:
           docker push $IMAGE_URI
           echo "image-uri=$IMAGE_URI" >> $GITHUB_OUTPUT
 
-  # ---------------------------------------------------------------------------
-  # Deploy job: render a new ECS task definition revision with the pushed
-  # image and update the existing ECS service. Waits for service stability.
-  # ---------------------------------------------------------------------------
   deploy:
     name: Deploy to Amazon ECS
     needs: build
     runs-on: ubuntu-latest
+
     steps:
-      # -------------------------------------------------------------------
-      # Step 1: Check out the repository source code.
-      # -------------------------------------------------------------------
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # -------------------------------------------------------------------
-      # Step 2: Configure AWS credentials using OIDC (no long-term keys).
-      # -------------------------------------------------------------------
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      # -------------------------------------------------------------------
-      # Step 3: Render a new ECS task definition with the pushed image.
-      # -------------------------------------------------------------------
       - name: Render ECS task definition
         id: render-task-def
         uses: aws-actions/amazon-ecs-render-task-definition@v1
@@ -109,10 +102,6 @@ jobs:
           container-name: api
           image: ${{ needs.build.outputs.image-uri }}
 
-      # -------------------------------------------------------------------
-      # Step 4: Deploy the rendered task definition to the ECS service.
-      # Waits for service stability.
-      # -------------------------------------------------------------------
       - name: Deploy to Amazon ECS
         uses: aws-actions/amazon-ecs-deploy-task-definition@v2
         with:
