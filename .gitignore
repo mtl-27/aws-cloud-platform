@@ -1,0 +1,30 @@
+# Local Terraform state and working directories
+.terraform/
+*.tfstate
+*.tfstate.backup
+terraform.tfstate
+terraform.tfstate.backup
+
+# Variable files
+*.tfvars
+*.tfvars.json
+
+# Crash log
+crash.log
+
+# OS-generated files
+.DS_Store
+Thumbs.db
+# Python virtual environments
+.venv/
+venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python cache files
+__pycache__/
+*.py[cod]
+.pytest_cache/
